@@ -20,6 +20,9 @@
           clippy
           rustfmt
           rust-analyzer
+
+          pkg-config
+          lua5_4
         ];
 
         shellHook = ''

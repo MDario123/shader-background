@@ -2,5 +2,16 @@
 name = "moon-background"
 version = "0.1.0"
 edition = "2024"
+description = "A GPU-accelerated Lua-configurable Wayland desktop background featuring a dynamic night sky"
+license = "MIT"
 
 [dependencies]
+anyhow = "1.0.102"
+mlua = { version = "0.11.6", features = ["lua54"] }
+wgpu = "29.0.3"
+
+[profile.release]
+opt-level     = 3
+lto           = "thin"
+codegen-units = 1
+strip         = true
