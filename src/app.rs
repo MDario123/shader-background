@@ -1,6 +1,6 @@
 //! This example is horrible. Please make a better one soon.
 
-use std::{path::PathBuf, time::Instant};
+use std::time::Instant;
 
 use anyhow::Result;
 use mlua::ObjectLike;
@@ -29,9 +29,9 @@ use wayland_client::{
     protocol::{wl_output, wl_pointer, wl_seat, wl_surface},
 };
 
-use crate::render::{
+use crate::{AppConfig, render::{
     BindGroupParams, RenderParams, Renderer, RendererConfig, WaylandSurfaceHandle,
-};
+}};
 
 struct SimpleLayer {
     lua: mlua::Lua,
@@ -48,10 +48,6 @@ struct SimpleLayer {
     prev_frame_time: Instant,
 
     renderer_state: Option<Renderer>,
-}
-
-pub struct AppConfig {
-    pub path: PathBuf,
 }
 
 pub fn run(config: AppConfig) -> Result<()> {

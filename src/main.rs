@@ -4,14 +4,15 @@ mod render;
 use std::path::PathBuf;
 
 use anyhow::Result;
+use clap::Parser;
 
-use crate::app::AppConfig;
+#[derive(Parser, Debug)]
+pub struct AppConfig {
+    pub path: PathBuf,
+}
 
 fn main() -> Result<()> {
+    let args = AppConfig::parse();
     env_logger::init();
-    app::run(AppConfig {
-        path: PathBuf::from(
-            "/home/mdario/Documents/Projects/Personal/hyprland-ricing/background/example_config",
-        ),
-    })
+    app::run(args)
 }

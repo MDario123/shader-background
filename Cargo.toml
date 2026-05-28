@@ -8,6 +8,7 @@ license = "MIT"
 [dependencies]
 anyhow = "1.0.102"
 bytemuck = "1.25.0"
+clap = { version = "4.6.1", features = ["derive"] }
 env_logger = "0.11.10"
 mlua = { version = "0.11.6", features = ["lua54"] }
 pollster = "0.4.0"
