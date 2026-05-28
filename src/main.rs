@@ -1,5 +1,4 @@
 mod app;
-mod lua;
 mod render;
 
 use std::path::PathBuf;
