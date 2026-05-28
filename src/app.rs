@@ -27,7 +27,7 @@ use wayland_client::{
     protocol::{wl_output, wl_pointer, wl_seat, wl_surface},
 };
 
-use crate::render::{RendererState, WaylandSurfaceHandle, new_render_pipeline};
+use crate::render::{Renderer, WaylandSurfaceHandle};
 
 struct SimpleLayer {
     registry_state: RegistryState,
@@ -43,7 +43,7 @@ struct SimpleLayer {
     layer: LayerSurface,
     pointer: Option<wl_pointer::WlPointer>,
 
-    renderer_state: Option<RendererState>,
+    renderer_state: Option<Renderer>,
 }
 
 pub fn run() -> Result<()> {
@@ -226,7 +226,7 @@ impl LayerShellHandler for SimpleLayer {
             surface: raw_surface,
         };
         let mut renderer_state =
-            pollster::block_on(new_render_pipeline(handle, self.width, self.height))
+            pollster::block_on(Renderer::new(handle, self.width, self.height))
                 .expect("Renderer");
         renderer_state
             .surface
@@ -351,76 +351,6 @@ impl SimpleLayer {
         if !renderer_state.is_surface_configured {
             return;
         }
-        println!("AAAAAAAAAAAAAAAA");
-
-        let output = match renderer_state.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(surface_texture) => surface_texture,
-            wgpu::CurrentSurfaceTexture::Suboptimal(surface_texture) => {
-                renderer_state
-                    .surface
-                    .configure(&renderer_state.device, &renderer_state.config);
-                surface_texture
-            }
-            wgpu::CurrentSurfaceTexture::Timeout
-            | wgpu::CurrentSurfaceTexture::Occluded
-            | wgpu::CurrentSurfaceTexture::Validation => {
-                // Skip this frame
-                return;
-            }
-            wgpu::CurrentSurfaceTexture::Outdated => {
-                renderer_state
-                    .surface
-                    .configure(&renderer_state.device, &renderer_state.config);
-                return;
-            }
-            wgpu::CurrentSurfaceTexture::Lost => {
-                // You could recreate the devices and all resources
-                // created with it here, but we'll just bail
-                panic!("Lost device");
-            }
-        };
-
-        // Draw to the window:
-        let view = output
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder =
-            renderer_state
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Render Encoder"),
-                });
-        {
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Render Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.1,
-                            g: 0.2,
-                            b: 0.3,
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                timestamp_writes: None,
-                multiview_mask: None,
-            });
-
-            // NEW!
-            render_pass.set_pipeline(&renderer_state.render_pipeline); // 2.
-            render_pass.draw(0..3, 0..1); // 3.
-        }
-
-        renderer_state
-            .queue
-            .submit(std::iter::once(encoder.finish()));
 
         // Damage the entire window
         self.layer
@@ -432,11 +362,9 @@ impl SimpleLayer {
             .wl_surface()
             .frame(qh, self.layer.wl_surface().clone());
 
-        output.present();
+        println!("AAAAAAAAAAAAAAAA");
 
-        // TODO save and reuse buffer when the window size is unchanged.  This is especially
-        // useful if you do damage tracking, since you don't need to redraw the undamaged parts
-        // of the canvas.
+        renderer_state.render();
     }
 }
 
