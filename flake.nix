@@ -23,6 +23,19 @@
 
           pkg-config
           lua5_4
+          libxkbcommon
+          wayland
+
+          vulkan-loader
+          vulkan-tools
+
+          mesa
+        ];
+
+        LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
+          pkgs.wayland
+          pkgs.vulkan-loader
+          pkgs.mesa
         ];
 
         shellHook = ''
