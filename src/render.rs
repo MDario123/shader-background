@@ -1,4 +1,4 @@
-use std::{ops::Range, ptr::NonNull};
+use std::{ops::Range, path::PathBuf, ptr::NonNull};
 
 use anyhow::Result;
 use raw_window_handle::{
@@ -47,6 +47,7 @@ pub struct Renderer {
 }
 
 pub struct RendererConfig {
+    pub shader_path: PathBuf,
     pub bind_groups: Vec<usize>,
 }
 
@@ -121,7 +122,11 @@ impl Renderer {
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                std::fs::read_to_string(&config.shader_path)
+                    .expect("Shader in shader path")
+                    .into(),
+            ),
         });
 
         let (buffers, bind_group_layouts, bind_groups) = {
@@ -169,7 +174,7 @@ impl Renderer {
             (buffers, bind_group_layouts, bind_groups)
         };
 
-        let bind_groups_layouts_refs: Vec<_> = bind_group_layouts.iter().map(|x| Some(x)).collect();
+        let bind_groups_layouts_refs: Vec<_> = bind_group_layouts.iter().map(Some).collect();
 
         let render_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

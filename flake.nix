@@ -21,6 +21,8 @@
           rustfmt
           rust-analyzer
 
+          watchexec
+
           pkg-config
           lua5_4
           libxkbcommon

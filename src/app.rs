@@ -1,12 +1,13 @@
 //! This example is horrible. Please make a better one soon.
 
-use std::time::Instant;
+use std::{path::PathBuf, time::Instant};
 
 use anyhow::Result;
+use mlua::ObjectLike;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_compositor, delegate_layer, delegate_output, delegate_pointer, delegate_registry,
-    delegate_seat, delegate_shm,
+    delegate_seat,
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -21,7 +22,6 @@ use smithay_client_toolkit::{
             LayerSurfaceConfigure,
         },
     },
-    shm::{Shm, ShmHandler},
 };
 use wayland_client::{
     Connection, Proxy, QueueHandle,
@@ -34,26 +34,30 @@ use crate::render::{
 };
 
 struct SimpleLayer {
+    lua: mlua::Lua,
     registry_state: RegistryState,
     seat_state: SeatState,
     output_state: OutputState,
-    shm: Shm,
 
     exit: bool,
     first_configure: bool,
     width: u32,
     height: u32,
-    shift: Option<u32>,
-    layer: LayerSurface,
+    layer: Option<LayerSurface>,
     pointer: Option<wl_pointer::WlPointer>,
-    start_time: Instant,
-    moon_pos: (f32, f32),
-    using_pointer: bool,
+    prev_frame_time: Instant,
 
     renderer_state: Option<Renderer>,
 }
 
-pub fn run() -> Result<()> {
+pub struct AppConfig {
+    pub path: PathBuf,
+}
+
+pub fn run(config: AppConfig) -> Result<()> {
+    let lua = mlua::Lua::new();
+    lua.load(config.path.join("main.lua")).exec().unwrap();
+
     // All Wayland apps start by connecting the compositor (server).
     let conn = Connection::connect_to_env().unwrap();
 
@@ -61,55 +65,19 @@ pub fn run() -> Result<()> {
     let (globals, mut event_queue) = registry_queue_init(&conn).unwrap();
     let qh = event_queue.handle();
 
-    // The compositor (not to be confused with the server which is commonly called the compositor) allows
-    // configuring surfaces to be presented.
-    let compositor = CompositorState::bind(&globals, &qh).expect("wl_compositor is not available");
-    // This app uses the wlr layer shell, which may not be available with every compositor.
-    let layer_shell = LayerShell::bind(&globals, &qh).expect("layer shell is not available");
-    // Since we are not using the GPU in this example, we use wl_shm to allow software rendering to a buffer
-    // we share with the compositor process.
-    let shm = Shm::bind(&globals, &qh).expect("wl_shm is not available");
-
-    // A layer surface is created from a surface.
-    let surface = compositor.create_surface(&qh);
-
-    // And then we create the layer shell.
-    let layer =
-        layer_shell.create_layer_surface(&qh, surface, Layer::Background, Some("background"), None);
-    // Configure the layer surface, providing things like the anchor on screen, desired size and the keyboard
-    // interactivity
-
-    // Anchor to all edges so it stretches to fill the monitor
-    layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
-    layer.set_exclusive_zone(-1); // -1 = don't reserve any space
-    layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-    layer.set_size(0, 0); // 0,0 = fill anchored region
-
-    // In order for the layer surface to be mapped, we need to perform an initial commit with no attached\
-    // buffer. For more info, see WaylandSurface::commit
-    //
-    // The compositor will respond with an initial configure that we can then use to present to the layer
-    // surface with the correct options.
-    layer.commit();
-
     let mut simple_layer = SimpleLayer {
-        // Seats and outputs may be hotplugged at runtime, therefore we need to setup a registry state to
-        // listen for seats and outputs.
+        lua,
         registry_state: RegistryState::new(&globals),
         seat_state: SeatState::new(&globals, &qh),
         output_state: OutputState::new(&globals, &qh),
-        shm,
 
         exit: false,
         first_configure: true,
-        width: 256,
-        height: 256,
-        shift: None,
-        layer,
+        width: 0,
+        height: 0,
+        layer: None,
         pointer: None,
-        start_time: Instant::now(),
-        moon_pos: (0.7, 0.7),
-        using_pointer: false,
+        prev_frame_time: Instant::now(),
 
         renderer_state: None,
     };
@@ -119,7 +87,6 @@ pub fn run() -> Result<()> {
         event_queue.blocking_dispatch(&mut simple_layer).unwrap();
 
         if simple_layer.exit {
-            println!("exiting example");
             break;
         }
     }
@@ -155,6 +122,15 @@ impl CompositorHandler for SimpleLayer {
         _surface: &wl_surface::WlSurface,
         _time: u32,
     ) {
+        self.lua
+            .globals()
+            .get_path::<mlua::Function>("Config?.events?.frame")
+            .unwrap()
+            .call::<()>((self.prev_frame_time.elapsed().as_secs_f64(),))
+            .unwrap();
+
+        self.prev_frame_time = Instant::now();
+
         self.draw(qh);
     }
 
@@ -186,10 +162,49 @@ impl OutputHandler for SimpleLayer {
 
     fn new_output(
         &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _output: wl_output::WlOutput,
+        conn: &Connection,
+        qh: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
     ) {
+        if self.layer.is_some() {
+            return;
+        }
+
+        let desired_output: String = self
+            .lua
+            .globals()
+            .get::<mlua::Table>("Config")
+            .unwrap()
+            .get("monitor")
+            .unwrap();
+
+        let output_state = &self.output_state;
+
+        let info = output_state.info(&output);
+
+        if info.and_then(|i| i.name).unwrap_or("".to_string()) == desired_output {
+            let (globals, _) = registry_queue_init::<Self>(conn).unwrap();
+            let compositor =
+                CompositorState::bind(&globals, qh).expect("wl_compositor is not available");
+            let layer_shell = LayerShell::bind(&globals, qh).expect("layer shell is not available");
+
+            let surface = compositor.create_surface(qh);
+            let layer = layer_shell.create_layer_surface(
+                qh,
+                surface,
+                Layer::Background,
+                Some("background"),
+                Some(&output),
+            );
+
+            layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+            layer.set_exclusive_zone(-1); // -1 = don't reserve any space
+            layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            layer.set_size(0, 0); // 0,0 = fill anchored region
+            layer.commit();
+
+            self.layer = Some(layer);
+        }
     }
 
     fn update_output(
@@ -222,6 +237,7 @@ impl LayerShellHandler for SimpleLayer {
         configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
+        println!("AAAAAAAAAAAAAAAA");
         if configure.new_size.0 == 0 || configure.new_size.1 == 0 {
             panic!("Invalid dimensions");
         } else {
@@ -241,6 +257,7 @@ impl LayerShellHandler for SimpleLayer {
             self.height,
             RendererConfig {
                 bind_groups: vec![8],
+                shader_path: self.lua.globals().get_path("Config.shader_path").unwrap(),
             },
         ))
         .expect("Renderer");
@@ -309,53 +326,53 @@ impl PointerHandler for SimpleLayer {
         use PointerEventKind::*;
         for event in events {
             // Ignore events for other surfaces
-            if &event.surface != self.layer.wl_surface() {
+            if self
+                .layer
+                .as_ref()
+                .is_some_and(|l| l.wl_surface() != &event.surface)
+            {
                 continue;
             }
+
+            let lua_handlers: mlua::Table = self
+                .lua
+                .globals()
+                .get_path("Config?.events?.pointer")
+                .unwrap_or(self.lua.create_table().unwrap());
+
             match event.kind {
                 Enter { .. } => {
-                    println!("Pointer entered @{:?}", event.position);
+                    if let Ok(f) = lua_handlers.get::<mlua::Function>("enter") {
+                        f.call::<()>(()).unwrap();
+                    }
                 }
                 Leave { .. } => {
-                    self.using_pointer = false;
-                    println!("Pointer left");
+                    if let Ok(f) = lua_handlers.get::<mlua::Function>("leave") {
+                        f.call::<()>(()).unwrap();
+                    }
                 }
                 Motion { .. } => {
-                    if self.using_pointer {
-                        let x = event.position.0 / self.width as f64;
-                        let y = 1.0 - event.position.1 / self.height as f64;
-                        self.moon_pos = (x as f32, y as f32);
+                    if let Ok(f) = lua_handlers.get::<mlua::Function>("motion") {
+                        f.call::<()>((event.position.0, event.position.1)).unwrap();
                     }
                 }
                 Press { button, .. } => {
-                    println!("Press {:x} @ {:?}", button, event.position);
-                    if button == 272 {
-                        self.using_pointer = true;
-
-                        let x = event.position.0 / self.width as f64;
-                        let y = 1.0 - event.position.1 / self.height as f64;
-                        self.moon_pos = (x as f32, y as f32);
+                    if let Ok(f) = lua_handlers.get::<mlua::Function>("press") {
+                        f.call::<()>((button,)).unwrap();
                     }
                 }
                 Release { button, .. } => {
-                    println!("Release {:x} @ {:?}", button, event.position);
-                    self.using_pointer = false;
+                    if let Ok(f) = lua_handlers.get::<mlua::Function>("release") {
+                        f.call::<()>((button,)).unwrap();
+                    }
                 }
-                Axis {
-                    horizontal,
-                    vertical,
-                    ..
-                } => {
-                    println!("Scroll H:{horizontal:?}, V:{vertical:?}");
+                Axis { .. } => {
+                    if let Ok(f) = lua_handlers.get::<mlua::Function>("axis") {
+                        f.call::<()>(()).unwrap();
+                    }
                 }
             }
         }
-    }
-}
-
-impl ShmHandler for SimpleLayer {
-    fn shm_state(&mut self) -> &mut Shm {
-        &mut self.shm
     }
 }
 
@@ -363,19 +380,20 @@ impl SimpleLayer {
     pub fn draw(&mut self, qh: &QueueHandle<Self>) {
         let width = self.width;
         let height = self.height;
-        // let stride = self.width as i32 * 4;
-        //
-        // let (buffer, canvas) = self
-        //     .pool
-        //     .create_buffer(
-        //         width as i32,
-        //         height as i32,
-        //         stride,
-        //         wl_shm::Format::Argb8888,
-        //     )
-        //     .expect("create buffer");
-        //
-        let renderer_state = self.renderer_state.as_mut().unwrap();
+
+        let layer = match self.layer.as_mut() {
+            Some(x) => x,
+            None => {
+                return;
+            }
+        };
+
+        let renderer_state = match self.renderer_state.as_mut() {
+            Some(x) => x,
+            None => {
+                return;
+            }
+        };
 
         // We can't render unless the surface is configured
         if !renderer_state.is_surface_configured {
@@ -383,39 +401,35 @@ impl SimpleLayer {
         }
 
         // Damage the entire window
-        self.layer
+        layer
             .wl_surface()
             .damage_buffer(0, 0, width as i32, height as i32);
 
         // Request our next frame
-        self.layer
-            .wl_surface()
-            .frame(qh, self.layer.wl_surface().clone());
+        layer.wl_surface().frame(qh, layer.wl_surface().clone());
 
-        let phase = self.start_time.elapsed().as_millis() % 10000;
-        let phase = 0.5 + f32::abs(0.5 - phase as f32 / 10000.0);
+        let mut bind_group_params = Vec::with_capacity(renderer_state.config.bind_groups.len());
+        for (i, &p) in renderer_state.config.bind_groups.iter().enumerate() {
+            let mut params = Vec::with_capacity(p);
+
+            let data = self.lua.globals().get::<mlua::Table>("Data").unwrap();
+            let bind_group_data = data.get::<mlua::Table>(i + 1).unwrap();
+            for i in 0..p {
+                params.push(bind_group_data.get::<f32>(i + 1).unwrap());
+            }
+
+            bind_group_params.push(BindGroupParams { params });
+        }
         renderer_state.render(RenderParams {
             vertices: 0..3,
             instances: 0..1,
-            bind_group_params: vec![BindGroupParams {
-                params: vec![
-                    1920.0,
-                    1080.0,
-                    0.0,
-                    phase,
-                    self.moon_pos.0,
-                    self.moon_pos.1,
-                    0.06,
-                    0.0,
-                ],
-            }],
+            bind_group_params,
         });
     }
 }
 
 delegate_compositor!(SimpleLayer);
 delegate_output!(SimpleLayer);
-delegate_shm!(SimpleLayer);
 
 delegate_seat!(SimpleLayer);
 delegate_pointer!(SimpleLayer);
