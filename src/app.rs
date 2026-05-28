@@ -358,7 +358,8 @@ impl PointerHandler for SimpleLayer {
                 }
                 Press { button, .. } => {
                     if let Ok(f) = lua_handlers.get::<mlua::Function>("press") {
-                        f.call::<()>((button,)).unwrap();
+                        f.call::<()>((event.position.0, event.position.1, button))
+                            .unwrap();
                     }
                 }
                 Release { button, .. } => {
