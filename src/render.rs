@@ -5,7 +5,6 @@ use raw_window_handle::{
     DisplayHandle, HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
     WaylandDisplayHandle, WaylandWindowHandle, WindowHandle,
 };
-use wgpu::naga::back;
 
 pub struct WaylandSurfaceHandle {
     pub display: *mut (),

@@ -1,5 +1,4 @@
 mod app;
-mod input;
 mod lua;
 mod render;
 
