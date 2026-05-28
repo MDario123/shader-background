@@ -1,5 +1,7 @@
 //! This example is horrible. Please make a better one soon.
 
+use std::time::Instant;
+
 use anyhow::Result;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -27,7 +29,9 @@ use wayland_client::{
     protocol::{wl_output, wl_pointer, wl_seat, wl_surface},
 };
 
-use crate::render::{Renderer, WaylandSurfaceHandle};
+use crate::render::{
+    BindGroupParams, RenderParams, Renderer, RendererConfig, WaylandSurfaceHandle,
+};
 
 struct SimpleLayer {
     registry_state: RegistryState,
@@ -42,6 +46,9 @@ struct SimpleLayer {
     shift: Option<u32>,
     layer: LayerSurface,
     pointer: Option<wl_pointer::WlPointer>,
+    start_time: Instant,
+    moon_pos: (f32, f32),
+    using_pointer: bool,
 
     renderer_state: Option<Renderer>,
 }
@@ -100,6 +107,9 @@ pub fn run() -> Result<()> {
         shift: None,
         layer,
         pointer: None,
+        start_time: Instant::now(),
+        moon_pos: (0.7, 0.7),
+        using_pointer: false,
 
         renderer_state: None,
     };
@@ -225,12 +235,18 @@ impl LayerShellHandler for SimpleLayer {
             display: raw_display,
             surface: raw_surface,
         };
-        let mut renderer_state =
-            pollster::block_on(Renderer::new(handle, self.width, self.height))
-                .expect("Renderer");
+        let mut renderer_state = pollster::block_on(Renderer::new(
+            handle,
+            self.width,
+            self.height,
+            RendererConfig {
+                bind_groups: vec![8],
+            },
+        ))
+        .expect("Renderer");
         renderer_state
             .surface
-            .configure(&renderer_state.device, &renderer_state.config);
+            .configure(&renderer_state.device, &renderer_state.surface_config);
         renderer_state.is_surface_configured = true;
         self.renderer_state = Some(renderer_state);
 
@@ -301,15 +317,29 @@ impl PointerHandler for SimpleLayer {
                     println!("Pointer entered @{:?}", event.position);
                 }
                 Leave { .. } => {
+                    self.using_pointer = false;
                     println!("Pointer left");
                 }
-                Motion { .. } => {}
+                Motion { .. } => {
+                    if self.using_pointer {
+                        let x = event.position.0 / self.width as f64;
+                        let y = 1.0 - event.position.1 / self.height as f64;
+                        self.moon_pos = (x as f32, y as f32);
+                    }
+                }
                 Press { button, .. } => {
                     println!("Press {:x} @ {:?}", button, event.position);
-                    self.shift = self.shift.xor(Some(0));
+                    if button == 272 {
+                        self.using_pointer = true;
+
+                        let x = event.position.0 / self.width as f64;
+                        let y = 1.0 - event.position.1 / self.height as f64;
+                        self.moon_pos = (x as f32, y as f32);
+                    }
                 }
                 Release { button, .. } => {
                     println!("Release {:x} @ {:?}", button, event.position);
+                    self.using_pointer = false;
                 }
                 Axis {
                     horizontal,
@@ -362,9 +392,24 @@ impl SimpleLayer {
             .wl_surface()
             .frame(qh, self.layer.wl_surface().clone());
 
-        println!("AAAAAAAAAAAAAAAA");
-
-        renderer_state.render();
+        let phase = self.start_time.elapsed().as_millis() % 10000;
+        let phase = 0.5 + f32::abs(0.5 - phase as f32 / 10000.0);
+        renderer_state.render(RenderParams {
+            vertices: 0..3,
+            instances: 0..1,
+            bind_group_params: vec![BindGroupParams {
+                params: vec![
+                    1920.0,
+                    1080.0,
+                    0.0,
+                    phase,
+                    self.moon_pos.0,
+                    self.moon_pos.1,
+                    0.06,
+                    0.0,
+                ],
+            }],
+        });
     }
 }
 

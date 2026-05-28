@@ -1,10 +1,11 @@
-use std::ptr::NonNull;
+use std::{ops::Range, ptr::NonNull};
 
 use anyhow::Result;
 use raw_window_handle::{
     DisplayHandle, HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
     WaylandDisplayHandle, WaylandWindowHandle, WindowHandle,
 };
+use wgpu::{BindGroup, Buffer};
 
 pub struct WaylandSurfaceHandle {
     pub display: *mut (),
@@ -33,17 +34,39 @@ unsafe impl Send for WaylandSurfaceHandle {}
 unsafe impl Sync for WaylandSurfaceHandle {}
 
 pub struct Renderer {
+    pub config: RendererConfig,
     pub surface: wgpu::Surface<'static>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
-    pub config: wgpu::SurfaceConfiguration,
+    pub surface_config: wgpu::SurfaceConfiguration,
+    pub bind_groups: Vec<BindGroup>,
     pub is_surface_configured: bool,
+    pub buffers: Vec<Buffer>,
 
     pub render_pipeline: wgpu::RenderPipeline,
 }
 
+pub struct RendererConfig {
+    pub bind_groups: Vec<usize>,
+}
+
+pub struct BindGroupParams {
+    pub params: Vec<f32>,
+}
+
+pub struct RenderParams {
+    pub vertices: Range<u32>,
+    pub instances: Range<u32>,
+    pub bind_group_params: Vec<BindGroupParams>,
+}
+
 impl Renderer {
-    pub async fn new(surface_handle: WaylandSurfaceHandle, w: u32, h: u32) -> Result<Renderer> {
+    pub async fn new(
+        surface_handle: WaylandSurfaceHandle,
+        w: u32,
+        h: u32,
+        config: RendererConfig,
+    ) -> Result<Renderer> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::all(),
             flags: Default::default(),
@@ -85,7 +108,7 @@ impl Renderer {
             .find(|f| f.is_srgb())
             .copied()
             .unwrap_or(surface_caps.formats[0]);
-        let config = wgpu::SurfaceConfiguration {
+        let surface_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: surface_format,
             width: w,
@@ -101,10 +124,57 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
         });
 
+        let (buffers, bind_group_layouts, bind_groups) = {
+            let n = config.bind_groups.len();
+            let mut buffers = Vec::with_capacity(n);
+            let mut bind_group_layouts = Vec::with_capacity(n);
+            let mut bind_groups = Vec::with_capacity(n);
+
+            for i in 0..n {
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: None,
+                    size: config.bind_groups[i] as u64 * 4,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+
+                let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: None,
+                    entries: &[wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::all(),
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    }],
+                });
+
+                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    }],
+                });
+
+                buffers.push(buffer);
+                bind_group_layouts.push(layout);
+                bind_groups.push(bind_group);
+            }
+
+            (buffers, bind_group_layouts, bind_groups)
+        };
+
+        let bind_groups_layouts_refs: Vec<_> = bind_group_layouts.iter().map(|x| Some(x)).collect();
+
         let render_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Render Pipeline Layout"),
-                bind_group_layouts: &[],
+                bind_group_layouts: bind_groups_layouts_refs.as_slice(),
                 immediate_size: 0,
             });
 
@@ -123,7 +193,7 @@ impl Renderer {
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
                     // 4.
-                    format: config.format,
+                    format: surface_config.format,
                     blend: Some(wgpu::BlendState::REPLACE),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -152,25 +222,24 @@ impl Renderer {
         });
 
         Ok(Renderer {
+            config,
             surface,
             device,
             queue,
-            config,
+            surface_config,
             is_surface_configured: false,
+            bind_groups,
+            buffers,
 
             render_pipeline,
         })
     }
 
-    pub fn render(&mut self) {
-        let renderer_state = self;
-
-        let output = match renderer_state.surface.get_current_texture() {
+    pub fn render(&mut self, params: RenderParams) {
+        let output = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(surface_texture) => surface_texture,
             wgpu::CurrentSurfaceTexture::Suboptimal(surface_texture) => {
-                renderer_state
-                    .surface
-                    .configure(&renderer_state.device, &renderer_state.config);
+                self.surface.configure(&self.device, &self.surface_config);
                 surface_texture
             }
             wgpu::CurrentSurfaceTexture::Timeout
@@ -180,9 +249,7 @@ impl Renderer {
                 return;
             }
             wgpu::CurrentSurfaceTexture::Outdated => {
-                renderer_state
-                    .surface
-                    .configure(&renderer_state.device, &renderer_state.config);
+                self.surface.configure(&self.device, &self.surface_config);
                 return;
             }
             wgpu::CurrentSurfaceTexture::Lost => {
@@ -192,16 +259,24 @@ impl Renderer {
             }
         };
 
+        for (i, bg) in params.bind_group_params.iter().enumerate() {
+            assert_eq!(bg.params.len(), self.config.bind_groups[i]);
+            self.queue.write_buffer(
+                &self.buffers[i],
+                0,
+                bytemuck::cast_slice(bg.params.as_slice()),
+            );
+        }
+
         // Draw to the window:
         let view = output
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder =
-            renderer_state
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Render Encoder"),
-                });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Render Encoder"),
+            });
         {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Render Pass"),
@@ -225,14 +300,14 @@ impl Renderer {
                 multiview_mask: None,
             });
 
-            // NEW!
-            render_pass.set_pipeline(&renderer_state.render_pipeline); // 2.
-            render_pass.draw(0..3, 0..1); // 3.
+            render_pass.set_pipeline(&self.render_pipeline); // 2.
+            for (i, bg) in self.bind_groups.iter().enumerate() {
+                render_pass.set_bind_group(i as u32, bg, &[]);
+            }
+            render_pass.draw(params.vertices, params.instances); // 3.
         }
 
-        renderer_state
-            .queue
-            .submit(std::iter::once(encoder.finish()));
+        self.queue.submit(std::iter::once(encoder.finish()));
 
         output.present();
     }
