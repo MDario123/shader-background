@@ -251,12 +251,15 @@ impl LayerShellHandler for SimpleLayer {
             display: raw_display,
             surface: raw_surface,
         };
+
+        let bind_groups: Vec<usize> = self.lua.globals().get_path("Config.bind_groups").unwrap();
+
         let mut renderer_state = pollster::block_on(Renderer::new(
             handle,
             self.width,
             self.height,
             RendererConfig {
-                bind_groups: vec![8],
+                bind_groups,
                 shader_path: self.lua.globals().get_path("Config.shader_path").unwrap(),
             },
         ))

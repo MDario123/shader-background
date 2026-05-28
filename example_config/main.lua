@@ -58,6 +58,7 @@ end
 Config = {
   monitor = "eDP-1",
   shader_path = os.getenv("PWD") .. "/example_config/shader.wgsl",
+  bind_groups = { 8 },
   events = {
     frame = function(delta)
       moon_phase = 1- get_brightness() / 2
