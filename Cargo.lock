@@ -733,22 +733,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "moon-background"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bytemuck",
- "clap",
- "env_logger",
- "mlua",
- "pollster",
- "raw-window-handle",
- "smithay-client-toolkit",
- "wayland-client",
- "wgpu",
-]
-
-[[package]]
 name = "naga"
 version = "29.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1124,6 +1108,22 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn",
+]
+
+[[package]]
+name = "shader-background"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "clap",
+ "env_logger",
+ "mlua",
+ "pollster",
+ "raw-window-handle",
+ "smithay-client-toolkit",
+ "wayland-client",
+ "wgpu",
 ]
 
 [[package]]

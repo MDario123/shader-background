@@ -1,8 +1,8 @@
 [package]
-name = "moon-background"
+name = "shader-background"
 version = "0.1.0"
 edition = "2024"
-description = "A GPU-accelerated Lua-configurable Wayland desktop background featuring a dynamic night sky"
+description = "A GPU-accelerated Lua-configurable Wayland desktop background application."
 license = "MIT"
 
 [dependencies]
