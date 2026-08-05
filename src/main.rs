@@ -8,6 +8,7 @@ use clap::Parser;
 
 #[derive(Parser, Debug)]
 pub struct AppConfig {
+    /// Path to configuration directory.
     pub path: PathBuf,
 }
 
